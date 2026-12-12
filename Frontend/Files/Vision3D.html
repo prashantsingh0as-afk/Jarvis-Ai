@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Max Vision Blueprint</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Consolas, "Segoe UI", sans-serif;
+      --cyan: #65e5e0;
+      --amber: #ffbf69;
+      --muted: #9bb4b9;
+    }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body {
+      background: #071721;
+      color: #e8f4f1;
+    }
+    #stage { position: absolute; inset: 0; width: 100%; height: 100%; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .hud {
+      position: absolute;
+      left: 18px;
+      right: 18px;
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      pointer-events: none;
+      text-transform: uppercase;
+    }
+    .top { top: 16px; align-items: flex-start; }
+    .bottom { bottom: 15px; align-items: flex-end; }
+    .brand { color: var(--cyan); font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+    .model { color: #f5f2e8; font-size: 17px; font-weight: 700; text-align: right; }
+    .coordinates { color: var(--muted); font-size: 10px; line-height: 1.7; }
+    .pose { color: var(--amber); font-size: 11px; font-weight: 700; text-align: right; }
+    .corner {
+      position: absolute;
+      width: 20px;
+      height: 20px;
+      border-color: rgba(101, 229, 224, .72);
+      pointer-events: none;
+    }
+    .tl { top: 9px; left: 9px; border-top: 1px solid; border-left: 1px solid; }
+    .tr { top: 9px; right: 9px; border-top: 1px solid; border-right: 1px solid; }
+    .bl { bottom: 9px; left: 9px; border-bottom: 1px solid; border-left: 1px solid; }
+    .br { bottom: 9px; right: 9px; border-bottom: 1px solid; border-right: 1px solid; }
+    #fault {
+      display: none;
+      position: absolute;
+      inset: 0;
+      place-items: center;
+      color: #ffbf69;
+      font: 13px Consolas, monospace;
+      text-align: center;
+      padding: 24px;
+      background: #071721;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <div class="corner tl"></div><div class="corner tr"></div>
+  <div class="corner bl"></div><div class="corner br"></div>
+  <div class="hud top">
+    <div class="brand">MAX / BLUEPRINT LAB<br><span class="coordinates">LIVE HAND TELEMETRY</span></div>
+    <div id="modelName" class="model">ROBOT / R-01</div>
+  </div>
+  <div class="hud bottom">
+    <div id="coordinates" class="coordinates">X 0.50 &nbsp; Y 0.50 &nbsp; SCALE 1.00</div>
+    <div id="pose" class="pose">NO HAND</div>
+  </div>
+  <div id="fault"></div>
+  <script type="module">
+    import * as THREE from "./three.module.js";
+
+    const stage = document.getElementById("stage");
+    const fault = document.getElementById("fault");
+    const modelName = document.getElementById("modelName");
+    const poseLabel = document.getElementById("pose");
+    const coordinateLabel = document.getElementById("coordinates");
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x071721);
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+    camera.position.set(0, 2.1, 8.5);
+    camera.lookAt(0, 0, 0);
+
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    } catch (error) {
+      fault.style.display = "grid";
+      fault.textContent = "3D renderer unavailable. Enable hardware acceleration in the graphics driver.";
+      throw error;
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setSize(stage.clientWidth, stage.clientHeight);
+    renderer.setClearColor(0x071721, 1);
+    stage.appendChild(renderer.domElement);
+
+    const grid = new THREE.GridHelper(14, 28, 0x247a82, 0x143d4b);
+    grid.position.y = -1.75;
+    scene.add(grid);
+    const axes = new THREE.Group();
+    const axisMaterial = new THREE.LineBasicMaterial({ color: 0x27717b, transparent: true, opacity: .45 });
+    function addLine(points, material = axisMaterial, parent = axes) {
+      const geometry = new THREE.BufferGeometry().setFromPoints(points.map(point => new THREE.Vector3(...point)));
+      parent.add(new THREE.Line(geometry, material));
+    }
+    addLine([[-5.8, 0, 0], [5.8, 0, 0]]);
+    addLine([[0, -2.5, 0], [0, 3.1, 0]]);
+    scene.add(axes);
+
+    const cyan = 0x65e5e0;
+    const amber = 0xffbf69;
+    const coral = 0xf27f74;
+    const fillMaterial = new THREE.MeshBasicMaterial({
+      color: 0x0d4050,
+      transparent: true,
+      opacity: .24,
+      side: THREE.DoubleSide
+    });
+
+    function wire(parent, geometry, position = [0, 0, 0], color = cyan, rotation = [0, 0, 0]) {
+      const shape = new THREE.Mesh(geometry, fillMaterial);
+      shape.position.set(...position);
+      shape.rotation.set(...rotation);
+      parent.add(shape);
+      const outline = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geometry, 16),
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: .95 })
+      );
+      outline.position.copy(shape.position);
+      outline.rotation.copy(shape.rotation);
+      parent.add(outline);
+      return shape;
+    }
+
+    function box(parent, size, position, color = cyan) {
+      return wire(parent, new THREE.BoxGeometry(...size), position, color);
+    }
+
+    function joint(parent, position, radius = .12, color = amber) {
+      return wire(parent, new THREE.IcosahedronGeometry(radius, 1), position, color);
+    }
+
+    function limb(parent, start, end, radius = .105, color = cyan) {
+      const a = new THREE.Vector3(...start);
+      const b = new THREE.Vector3(...end);
+      const direction = b.clone().sub(a);
+      const geometry = new THREE.CylinderGeometry(radius * .82, radius, direction.length(), 8, 1);
+      const position = a.clone().add(b).multiplyScalar(.5);
+      const rotation = new THREE.Quaternion().setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0), direction.normalize()
+      );
+      wire(parent, geometry, position.toArray(), color);
+      const line = parent.children[parent.children.length - 1];
+      line.quaternion.copy(rotation);
+      const fill = parent.children[parent.children.length - 2];
+      fill.quaternion.copy(rotation);
+    }
+
+    function makeRobot() {
+      const robot = new THREE.Group();
+      box(robot, [.88, 1.04, .48], [0, .52, 0]);
+      box(robot, [.64, .32, .43], [0, -.18, 0], amber);
+      box(robot, [.62, .52, .5], [0, 1.45, 0], cyan);
+      box(robot, [.3, .12, .08], [0, 1.38, .3], amber);
+      box(robot, [.12, .08, .06], [-.15, 1.54, .3], coral);
+      box(robot, [.12, .08, .06], [.15, 1.54, .3], coral);
+      limb(robot, [0, 1.74, 0], [0, 1.88, 0], .1, amber);
+      joint(robot, [0, 1.96, 0], .08, coral);
+
+      for (const side of [-1, 1]) {
+        const shoulder = [side * .58, 1.22, 0];
+        const elbow = [side * .79, .7, 0];
+        const wrist = [side * .85, .18, 0];
+        joint(robot, shoulder, .16, amber);
+        limb(robot, shoulder, elbow, .12);
+        joint(robot, elbow, .13, amber);
+        limb(robot, elbow, wrist, .1);
+        joint(robot, wrist, .11, coral);
+        box(robot, [.22, .25, .22], [side * .87, .02, 0], amber);
+
+        const hip = [side * .23, -.32, 0];
+        const knee = [side * .27, -.92, 0];
+        const ankle = [side * .29, -1.42, 0];
+        joint(robot, hip, .15, amber);
+        limb(robot, hip, knee, .14);
+        joint(robot, knee, .13, coral);
+        limb(robot, knee, ankle, .11);
+        box(robot, [.38, .18, .42], [side * .29, -1.54, .07], amber);
+      }
+
+      for (let i = 0; i < 4; i++) {
+        const y = .94 - i * .17;
+        addLine([[-.23, y, .247], [.23, y, .247]],
+          new THREE.LineBasicMaterial({ color: i === 0 ? amber : cyan, transparent: true, opacity: .9 }), robot);
+      }
+      robot.position.y = -.08;
+      return robot;
+    }
+
+    function extrudedWing(points, color) {
+      const shape = new THREE.Shape();
+      shape.moveTo(points[0][0], points[0][1]);
+      points.slice(1).forEach(point => shape.lineTo(point[0], point[1]));
+      shape.closePath();
+      const geometry = new THREE.ExtrudeGeometry(shape, { depth: .055, bevelEnabled: false });
+      geometry.rotateX(-Math.PI / 2);
+      return { geometry, color };
+    }
+
+    function makeJet() {
+      const jet = new THREE.Group();
+      wire(jet, new THREE.CylinderGeometry(.25, .39, 3.6, 12, 1), [0, 0, .05], cyan, [Math.PI / 2, 0, 0]);
+      wire(jet, new THREE.ConeGeometry(.25, .8, 12), [0, 0, -2.12], amber, [-Math.PI / 2, 0, 0]);
+      wire(jet, new THREE.CylinderGeometry(.38, .23, .54, 10, 1), [0, 0, 1.92], cyan, [Math.PI / 2, 0, 0]);
+
+      const wing = extrudedWing([[.27, .54], [2.05, .02], [1.48, -.45], [.28, -.72]], cyan);
+      wire(jet, wing.geometry, [0, -.05, 0], wing.color);
+      const leftWing = new THREE.Group();
+      leftWing.scale.x = -1;
+      wire(leftWing, wing.geometry.clone(), [0, -.05, 0], amber);
+      jet.add(leftWing);
+
+      const tail = extrudedWing([[.2, -.96], [.98, -1.2], [.68, -1.56], [.18, -1.48]], amber);
+      wire(jet, tail.geometry, [0, -.02, 0], tail.color);
+      const leftTail = new THREE.Group();
+      leftTail.scale.x = -1;
+      wire(leftTail, tail.geometry.clone(), [0, -.02, 0], cyan);
+      jet.add(leftTail);
+
+      const finShape = new THREE.Shape();
+      finShape.moveTo(1.25, .08);
+      finShape.lineTo(1.8, .72);
+      finShape.lineTo(1.72, -.05);
+      finShape.lineTo(1.25, -.16);
+      finShape.closePath();
+      const finGeometry = new THREE.ExtrudeGeometry(finShape, { depth: .07, bevelEnabled: false });
+      finGeometry.rotateY(Math.PI / 2);
+      wire(jet, finGeometry, [-.035, 0, 0], coral);
+
+      for (const side of [-1, 1]) {
+        wire(jet, new THREE.CylinderGeometry(.17, .2, 1.25, 10, 1),
+          [side * .45, -.24, .75], amber, [Math.PI / 2, 0, 0]);
+        wire(jet, new THREE.CylinderGeometry(.13, .13, .07, 12, 1),
+          [side * .45, -.24, .1], coral, [Math.PI / 2, 0, 0]);
+      }
+      jet.rotation.y = .1;
+      jet.position.y = -.06;
+      return jet;
+    }
+
+    const robot = makeRobot();
+    const jet = makeJet();
+    const models = { robot, jet };
+    scene.add(robot, jet);
+    jet.visible = false;
+
+    const state = {
+      model: "robot",
+      x: .5,
+      y: .5,
+      pinch: .12,
+      gesture: "NO HAND",
+      count: 0,
+      scale: 1,
+      targetYaw: -.25,
+      targetPitch: -.04
+    };
+
+    function selectModel(name) {
+      if (!models[name]) return;
+      state.model = name;
+      robot.visible = name === "robot";
+      jet.visible = name === "jet";
+      modelName.textContent = name === "robot" ? "ROBOT / R-01" : "JET / F-04";
+    }
+
+    window.selectModel = selectModel;
+    window.setHandState = (x, y, pinch, gesture, count) => {
+      state.x = Math.max(0, Math.min(1, Number(x) || 0));
+      state.y = Math.max(0, Math.min(1, Number(y) || 0));
+      state.pinch = Math.max(0, Number(pinch) || 0);
+      state.gesture = String(gesture || "NO HAND");
+      state.count = Number(count) || 0;
+      state.targetYaw = (state.x - .5) * 1.85;
+      state.targetPitch = (.5 - state.y) * .8;
+      state.scale = state.gesture === "PINCH"
+        ? THREE.MathUtils.clamp(1.45 - (state.pinch / .065) * .5, .85, 1.45)
+        : 1;
+      poseLabel.textContent = state.count ? `${state.gesture} / ${state.count} HAND` : "NO HAND";
+      coordinateLabel.textContent = `X ${state.x.toFixed(2)}   Y ${state.y.toFixed(2)}   SCALE ${state.scale.toFixed(2)}`;
+    };
+
+    window.getVisionDiagnostics = () => {
+      renderer.render(scene, camera);
+      const gl = renderer.getContext();
+      const width = renderer.domElement.width;
+      const height = renderer.domElement.height;
+      const sampleWidth = Math.min(width, 160);
+      const sampleHeight = Math.min(height, 120);
+      const pixels = new Uint8Array(sampleWidth * sampleHeight * 4);
+      gl.readPixels(
+        Math.floor((width - sampleWidth) / 2),
+        Math.floor((height - sampleHeight) / 2),
+        sampleWidth,
+        sampleHeight,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        pixels
+      );
+      let blueprintPixels = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        if (pixels[index] > 45 && pixels[index + 1] > 115 && pixels[index + 2] > 120) {
+          blueprintPixels++;
+        }
+      }
+      return {
+        model: state.model,
+        robotVisible: robot.visible,
+        jetVisible: jet.visible,
+        robotParts: robot.children.length,
+        jetParts: jet.children.length,
+        stageWidth: stage.clientWidth,
+        stageHeight: stage.clientHeight,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        canvasWidth: width,
+        canvasHeight: height,
+        blueprintPixels,
+        contextLost: gl.isContextLost()
+      };
+    };
+
+    function resize() {
+      const width = Math.max(stage.clientWidth, window.innerWidth, 1);
+      const height = Math.max(stage.clientHeight, window.innerHeight, 1);
+      camera.aspect = width / height;
+      camera.position.z = width < 560 ? 10.4 : 8.5;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+    }
+    window.addEventListener("resize", resize);
+    const resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(stage);
+    requestAnimationFrame(resize);
+    setTimeout(resize, 160);
+
+    function animate() {
+      const model = models[state.model];
+      model.rotation.y += (state.targetYaw - model.rotation.y) * .12;
+      model.rotation.x += (state.targetPitch - model.rotation.x) * .12;
+      const scale = model.scale.x + (state.scale - model.scale.x) * .12;
+      model.scale.setScalar(scale);
+      model.rotation.z = Math.sin(performance.now() * .0004) * .018;
+      renderer.render(scene, camera);
+    }
+    renderer.setAnimationLoop(animate);
+    window.setHandState(.5, .5, .12, "NO HAND", 0);
+  </script>
+</body>
+</html>

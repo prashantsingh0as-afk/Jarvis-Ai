@@ -1,0 +1,13 @@
+{
+  "emergency_contacts": [
+    {
+      "name": "Emergency Contact 1",
+      "phone": "8957496708"
+    }
+  ],
+  "default_country_code": "+91",
+  "default_route_destination": "nearest police station",
+  "open_whatsapp_alerts": true,
+  "open_phone_dialer": true,
+  "open_safe_route": true
+}
